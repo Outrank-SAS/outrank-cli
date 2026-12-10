@@ -1,6 +1,6 @@
 import { registry } from '../../commands/index.js';
 import { ContextSource } from '../../core/context.js';
-import { CHATGPT_SURFACE_NAME, chatGptSurface } from './chatgpt.js';
+import { CHATGPT_SURFACE_NAME, CLAUDE_SURFACE_NAME, chatGptSurface, claudeSurface } from './chatgpt.js';
 import { chatGptRegistry } from './chatgptCommands.js';
 import { TOOLSETS_ALL } from './constants.js';
 import { createLogger } from './logger.js';
@@ -29,6 +29,7 @@ const remoteContext = ({ apiKey, baseUrl }) => ({
 const resolveSurface = (name) => {
   if (name === undefined) return null;
   if (name === CHATGPT_SURFACE_NAME) return chatGptSurface;
+  if (name === CLAUDE_SURFACE_NAME) return claudeSurface;
   throw new TypeError(`createRemoteMcpServer does not know the surface ${name}.`);
 };
 

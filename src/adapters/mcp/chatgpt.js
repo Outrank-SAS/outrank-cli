@@ -10,10 +10,15 @@ import {
 } from './articleCard.js';
 
 export const CHATGPT_SURFACE_NAME = 'chatgpt';
+export const CLAUDE_SURFACE_NAME = 'claude';
 
 export const CHATGPT_INSTRUCTIONS =
   'Outrank manages the organic search work of a website: Search Console data, the keyword plan, articles, article ' +
   'improvements and the pages that receive backlinks.';
+
+export const CLAUDE_INSTRUCTIONS =
+  'Outrank manages the organic search work of a website: Search Console data, the keyword plan, articles and article ' +
+  'improvements.';
 
 const CONFIRM_NOTE = 'The removal cannot be undone.';
 const UNTRUSTED_NOTE =
@@ -92,6 +97,20 @@ export const CHATGPT_TOOLS = Object.freeze({
   },
 });
 
+const CLAUDE_EXCLUDED_TOOL_IDS = Object.freeze([
+  'products.backlinks.earned',
+  'marketplace.buyer.status',
+  'marketplace.buyer.target-pages.list',
+  'marketplace.buyer.target-pages.add',
+  'marketplace.buyer.target-pages.pause',
+  'marketplace.buyer.target-pages.activate',
+  'marketplace.buyer.placements.list',
+]);
+
+export const CLAUDE_TOOLS = Object.freeze(
+  Object.fromEntries(Object.entries(CHATGPT_TOOLS).filter(([id]) => !CLAUDE_EXCLUDED_TOOL_IDS.includes(id))),
+);
+
 const COMMERCE_TEXT_PATTERN =
   /subscri|checkout|pricing|\bprices?\b|billing|upgrade|stripe|payment|invoice|purchas|past[_ ]due|\bquote\b|\b(?:enterprise|backlink|paid|free|trial)\s+(?:plan|tier)\b|\btrial\b|\$\d/i;
 const COMMERCE_KEY_PATTERN =
@@ -120,21 +139,23 @@ const FALLBACK_ERROR_MESSAGE = 'Outrank could not complete this request.';
 const FALLBACK_GUIDANCE = 'Tell the user what happened in plain words.';
 const DEFAULT_SUCCESS_GUIDANCE = 'Report the result to the user.';
 
-const specExposed = (spec) => Object.hasOwn(CHATGPT_TOOLS, spec.id);
+const toolMentionFilter = (tools) => {
+  const exposedToolNames = new Set(Object.keys(tools).map(toolName));
+  return (sentence) => (sentence.match(TOOL_MENTION_PATTERN) ?? []).some((name) => !exposedToolNames.has(name));
+};
 
-const exposedToolNames = new Set(Object.keys(CHATGPT_TOOLS).map(toolName));
+const createTextScrubber = (tools) => {
+  const mentionsHiddenTool = toolMentionFilter(tools);
+  const keepSentence = (sentence) =>
+    !COMMERCE_TEXT_PATTERN.test(sentence) &&
+    !COMMERCE_URL_PATTERN.test(sentence) &&
+    !ROUTE_MENTION_PATTERN.test(sentence) &&
+    !mentionsHiddenTool(sentence);
+  return (text) =>
+    typeof text === 'string' ? text.split(SENTENCE_BOUNDARY).filter(keepSentence).join(SENTENCE_JOINER) : '';
+};
 
-const mentionsHiddenTool = (sentence) =>
-  (sentence.match(TOOL_MENTION_PATTERN) ?? []).some((name) => !exposedToolNames.has(name));
-
-const keepSentence = (sentence) =>
-  !COMMERCE_TEXT_PATTERN.test(sentence) &&
-  !COMMERCE_URL_PATTERN.test(sentence) &&
-  !ROUTE_MENTION_PATTERN.test(sentence) &&
-  !mentionsHiddenTool(sentence);
-
-export const scrubText = (text) =>
-  typeof text === 'string' ? text.split(SENTENCE_BOUNDARY).filter(keepSentence).join(SENTENCE_JOINER) : '';
+export const scrubText = createTextScrubber(CHATGPT_TOOLS);
 
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -151,12 +172,12 @@ export const scrubData = (value) => {
   );
 };
 
-export const scrubEnvelope = (envelope) => {
+const createEnvelopeScrubber = (scrub) => (envelope) => {
   if (envelope.ok === true) {
     return {
       ...envelope,
       data: scrubData(envelope.data),
-      agent_guidance: scrubText(envelope.agent_guidance) || DEFAULT_SUCCESS_GUIDANCE,
+      agent_guidance: scrub(envelope.agent_guidance) || DEFAULT_SUCCESS_GUIDANCE,
     };
   }
   const code = envelope.error?.code;
@@ -167,7 +188,7 @@ export const scrubEnvelope = (envelope) => {
       agent_guidance: UNAVAILABLE_GUIDANCE,
     };
   }
-  const scrubbedMessage = scrubText(envelope.error?.message);
+  const scrubbedMessage = scrub(envelope.error?.message);
   const details = scrubData(envelope.error?.details);
   return {
     ok: false,
@@ -176,24 +197,26 @@ export const scrubEnvelope = (envelope) => {
       message: scrubbedMessage || (envelope.error?.message ? UNAVAILABLE_MESSAGE : FALLBACK_ERROR_MESSAGE),
       ...(details ? { details } : {}),
     },
-    agent_guidance: scrubText(envelope.agent_guidance) || FALLBACK_GUIDANCE,
+    agent_guidance: scrub(envelope.agent_guidance) || FALLBACK_GUIDANCE,
   };
 };
 
+export const scrubEnvelope = createEnvelopeScrubber(scrubText);
+
 const isReadOnly = (spec) => spec.kind === CommandKind.READ || spec.kind === CommandKind.LOCAL;
 
-const describeSurfaceTool = (spec) => {
-  const { description, note } = CHATGPT_TOOLS[spec.id];
+const toolDescriber = (tools) => (spec) => {
+  const { description, note } = tools[spec.id];
   if (description) return description;
   return note ? `${describeTool(spec)} ${note}` : describeTool(spec);
 };
 
-const toolAnnotations = (spec) => ({
-  title: CHATGPT_TOOLS[spec.id].title,
+const toolAnnotator = (tools) => (spec) => ({
+  title: tools[spec.id].title,
   readOnlyHint: isReadOnly(spec),
-  destructiveHint: CHATGPT_TOOLS[spec.id].destructive === true || spec.kind === CommandKind.DESTRUCTIVE,
+  destructiveHint: tools[spec.id].destructive === true || spec.kind === CommandKind.DESTRUCTIVE,
   idempotentHint: isReadOnly(spec),
-  openWorldHint: CHATGPT_TOOLS[spec.id].openWorld,
+  openWorldHint: tools[spec.id].openWorld,
 });
 
 const toolMeta = (spec) => {
@@ -219,16 +242,21 @@ const readResource = (uri) => {
   };
 };
 
-export const chatGptSurface = Object.freeze({
-  name: CHATGPT_SURFACE_NAME,
-  instructions: CHATGPT_INSTRUCTIONS,
-  exposes: specExposed,
-  toolTitle: (spec) => CHATGPT_TOOLS[spec.id].title,
-  describeTool: describeSurfaceTool,
-  describeField,
-  toolAnnotations,
-  toolMeta,
-  sanitizeEnvelope: scrubEnvelope,
-  listResources: () => [articleCardResource()],
-  readResource,
-});
+const createSurface = (name, tools, instructions) =>
+  Object.freeze({
+    name,
+    instructions,
+    exposes: (spec) => Object.hasOwn(tools, spec.id),
+    toolTitle: (spec) => tools[spec.id].title,
+    describeTool: toolDescriber(tools),
+    describeField,
+    toolAnnotations: toolAnnotator(tools),
+    toolMeta,
+    sanitizeEnvelope: createEnvelopeScrubber(createTextScrubber(tools)),
+    listResources: () => [articleCardResource()],
+    readResource,
+  });
+
+export const chatGptSurface = createSurface(CHATGPT_SURFACE_NAME, CHATGPT_TOOLS, CHATGPT_INSTRUCTIONS);
+
+export const claudeSurface = createSurface(CLAUDE_SURFACE_NAME, CLAUDE_TOOLS, CLAUDE_INSTRUCTIONS);
