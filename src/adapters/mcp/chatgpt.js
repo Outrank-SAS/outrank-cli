@@ -107,8 +107,14 @@ const CLAUDE_EXCLUDED_TOOL_IDS = Object.freeze([
   'marketplace.buyer.placements.list',
 ]);
 
+const withoutUntrustedNote = ({ note, ...tool }) => (note === UNTRUSTED_NOTE ? tool : { ...tool, note });
+
 export const CLAUDE_TOOLS = Object.freeze(
-  Object.fromEntries(Object.entries(CHATGPT_TOOLS).filter(([id]) => !CLAUDE_EXCLUDED_TOOL_IDS.includes(id))),
+  Object.fromEntries(
+    Object.entries(CHATGPT_TOOLS)
+      .filter(([id]) => !CLAUDE_EXCLUDED_TOOL_IDS.includes(id))
+      .map(([id, tool]) => [id, withoutUntrustedNote(tool)]),
+  ),
 );
 
 const COMMERCE_TEXT_PATTERN =
