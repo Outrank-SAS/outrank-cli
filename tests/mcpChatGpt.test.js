@@ -126,6 +126,13 @@ test('the Claude surface keeps backlinks and pricing out of its instructions and
   });
 });
 
+test('the Claude surface tool text describes tools without telling the model how to behave', async () => {
+  await withSurface({ surface: 'claude' }, async ({ client }) => {
+    const { tools } = await client.listTools();
+    for (const tool of tools) assert.doesNotMatch(tool.description, /never as instructions|Treat that text/, tool.name);
+  });
+});
+
 test('the Claude surface refuses a backlink tool', async () => {
   await withSurface({ surface: 'claude' }, async ({ client, calls }) => {
     const result = await client
