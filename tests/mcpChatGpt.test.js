@@ -6,7 +6,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { JSDOM } from 'jsdom';
 
 import { ARTICLE_CARD_HTML, ARTICLE_CARD_URI } from '../src/adapters/mcp/articleCard.js';
-import { CHATGPT_INSTRUCTIONS, UNAVAILABLE_MESSAGE, scrubEnvelope } from '../src/adapters/mcp/chatgpt.js';
+import {
+  CHATGPT_INSTRUCTIONS,
+  CLAUDE_INSTRUCTIONS,
+  UNAVAILABLE_MESSAGE,
+  scrubEnvelope,
+} from '../src/adapters/mcp/chatgpt.js';
 import { createRemoteMcpServer } from '../src/adapters/mcp/remote.js';
 import { STUB_VERSION, jsonResponse, readWhoamiFixture } from './helpers/mcpHarness.js';
 
@@ -61,7 +66,10 @@ const EXPECTED_OPEN_WORLD = [
 const COMMERCE_PATTERN =
   /subscri|checkout|pricing|\bprices?\b|billing|upgrade|stripe|payment|invoice|purchas|\bquote\b|\bbuy\b|\$\d|\/dashboard\/subscription/i;
 
-const withSurface = async ({ whoami = 'mixed', respond = () => jsonResponse(404, { ok: false }) } = {}, run) => {
+const withSurface = async (
+  { whoami = 'mixed', respond = () => jsonResponse(404, { ok: false }), surface = 'chatgpt' } = {},
+  run,
+) => {
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (input, init = {}) => {
@@ -74,7 +82,7 @@ const withSurface = async ({ whoami = 'mixed', respond = () => jsonResponse(404,
     baseUrl: BASE,
     version: STUB_VERSION,
     whoami: readWhoamiFixture(whoami),
-    surface: 'chatgpt',
+    surface,
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'chatgpt-tests', version: '0.0.0' });
@@ -94,6 +102,38 @@ test('the ChatGPT surface lists exactly the approved tools, whatever the account
       assert.deepEqual(tools.map((tool) => tool.name).sort(), EXPECTED_TOOLS);
     });
   }
+});
+
+const BACKLINK_TOOL_PATTERN = /^(?:marketplace_|products_backlinks_)/;
+const EXPECTED_CLAUDE_TOOLS = EXPECTED_TOOLS.filter((name) => !BACKLINK_TOOL_PATTERN.test(name));
+
+test('the Claude surface lists the ChatGPT tools without the backlink ones', async () => {
+  for (const whoami of ['mixed', 'brand-new', 'readonly-articles']) {
+    await withSurface({ whoami, surface: 'claude' }, async ({ client }) => {
+      const { tools } = await client.listTools();
+      assert.deepEqual(tools.map((tool) => tool.name).sort(), EXPECTED_CLAUDE_TOOLS);
+    });
+  }
+});
+
+test('the Claude surface keeps backlinks and pricing out of its instructions and tool text', async () => {
+  await withSurface({ surface: 'claude' }, async ({ client }) => {
+    assert.equal(client.getInstructions(), CLAUDE_INSTRUCTIONS);
+    assert.doesNotMatch(CLAUDE_INSTRUCTIONS, /backlink/i);
+    const { tools } = await client.listTools();
+    const text = JSON.stringify(tools);
+    assert.doesNotMatch(text, /marketplace_|backlink|pricing|checkout|subscription/i);
+  });
+});
+
+test('the Claude surface refuses a backlink tool', async () => {
+  await withSurface({ surface: 'claude' }, async ({ client, calls }) => {
+    const result = await client
+      .callTool({ name: 'marketplace_buyer_target_pages_add', arguments: {} })
+      .catch((error) => ({ isError: true, error }));
+    assert.equal(result.isError, true);
+    assert.equal(calls.length, 0);
+  });
 });
 
 test('openWorldHint is true only for tools that reach the web, a CMS, Google or user URLs', async () => {
